@@ -1,0 +1,152 @@
+<%
+local sys = require("luci.sys")
+local fs = require("nixio.fs")
+%>
+<%+header%>
+
+<div class="cbi-map">
+    <h2 name="content"><%:系统监控%></h2>
+    <div style="display:flex;align-items:center;gap:16px;margin-top:8px;font-size:13px">
+        <label style="display:flex;align-items:center;gap:4px;cursor:pointer">
+            <input type="checkbox" id="auto-refresh" checked onchange="setRefresh()">
+            <span>自动刷新</span>
+        </label>
+        <label>
+            间隔：
+            <select id="refresh-interval" onchange="setRefresh()" style="padding:2px 6px">
+                <option value="5">5 秒</option>
+                <option value="10">10 秒</option>
+                <option value="30" selected>30 秒</option>
+                <option value="60">60 秒</option>
+            </select>
+        </label>
+    </div>
+</div>
+
+<div style="display:flex;flex-wrap:wrap;gap:12px;margin:16px 0" id="cards">
+    <div class="cbi-section" style="flex:1;min-width:180px;text-align:center;padding:16px">
+        <div style="font-size:32px;font-weight:bold;color:#FF6600" id="card-temp">--</div>
+        <div style="font-size:13px;color:#666;margin-top:6px">CPU 温度</div>
+    </div>
+    <div class="cbi-section" style="flex:1;min-width:180px;text-align:center;padding:16px">
+        <div style="font-size:32px;font-weight:bold;color:#2196F3" id="card-cpu">--</div>
+        <div style="font-size:13px;color:#666;margin-top:6px">CPU 使用率</div>
+    </div>
+    <div class="cbi-section" style="flex:1;min-width:180px;text-align:center;padding:16px">
+        <div style="font-size:32px;font-weight:bold;color:#4CAF50" id="card-mem">--</div>
+        <div style="font-size:13px;color:#666;margin-top:6px">内存使用率</div>
+    </div>
+    <div class="cbi-section" style="flex:1;min-width:180px;text-align:center;padding:16px">
+        <div style="font-size:32px;font-weight:bold;color:#FF9800" id="card-uptime">--</div>
+        <div style="font-size:13px;color:#666;margin-top:6px">运行时间</div>
+    </div>
+</div>
+
+<div class="cbi-section">
+    <table class="cbi-section-table" style="width:100%">
+        <tr><th>指标</th><th>当前</th><th>1小时平均</th><th>状态</th></tr>
+        <tr><td>CPU 温度</td><td id="v-temp">--</td><td id="a-temp">--</td><td id="s-temp">--</td></tr>
+        <tr><td>CPU 使用率</td><td id="v-cpu">--</td><td id="a-cpu">--</td><td id="s-cpu">--</td></tr>
+        <tr><td>内存使用率</td><td id="v-mem">--</td><td id="a-mem">--</td><td id="s-mem">--</td></tr>
+        <tr><td>WAN 下行</td><td id="v-wan_rx">--</td><td id="a-wan_rx">--</td><td id="s-wan_rx">--</td></tr>
+        <tr><td>WAN 上行</td><td id="v-wan_tx">--</td><td id="a-wan_tx">--</td><td id="s-wan_tx">--</td></tr>
+    </table>
+</div>
+
+<script>
+function $(id) { return document.getElementById(id); }
+
+function fmt(n, dec) {
+    if (n === undefined || n === null || isNaN(n)) return '--';
+    return Number(n).toFixed(dec || 0);
+}
+
+function fmtBytes(b) {
+    if (b === undefined || b === null || isNaN(b) || b <= 0) return '--';
+    var u = ['B/s','KB/s','MB/s','GB/s'];
+    var i = 0;
+    var v = Number(b);
+    while (v >= 1024 && i < 3) { v /= 1024; i++; }
+    return v.toFixed(1) + ' ' + u[i];
+}
+
+function status(val, warn, crit) {
+    if (val === -1 || val === undefined || isNaN(val)) return '<span style="color:#999">等待数据</span>';
+    if (val > crit) return '<span style="color:#F44336">异常</span>';
+    if (val > warn) return '<span style="color:#FF9800">偏高</span>';
+    return '<span style="color:#4CAF50">正常</span>';
+}
+
+var api = '<%=luci.dispatcher.build_url("admin/status/monitor/data")%>';
+
+function load() {
+    var m = ['temp','cpu','mem','wan_rx','wan_tx'];
+    m.forEach(function(k) {
+        fetch(api + '?metric=' + k)
+            .then(function(r) { return r.json(); })
+            .then(function(d) {
+                var l = d.latest;
+                var a = d.avg;
+                if (k === 'temp') {
+                    $('card-temp').textContent = fmt(l, 0) + '°C';
+                    $('v-temp').textContent = fmt(l, 1) + '°C';
+                    $('a-temp').textContent = fmt(a, 1) + '°C';
+                    $('s-temp').innerHTML = status(l, 60, 80);
+                } else if (k === 'cpu') {
+                    $('card-cpu').textContent = fmt(l) + '%';
+                    $('v-cpu').textContent = fmt(l, 1) + '%';
+                    $('a-cpu').textContent = fmt(a, 1) + '%';
+                    $('s-cpu').innerHTML = status(l, 70, 90);
+                } else if (k === 'mem') {
+                    $('card-mem').textContent = fmt(l) + '%';
+                    $('v-mem').textContent = fmt(l, 1) + '%';
+                    $('a-mem').textContent = fmt(a, 1) + '%';
+                    $('s-mem').innerHTML = status(l, 80, 95);
+                } else if (k === 'wan_rx') {
+                    $('v-wan_rx').textContent = fmtBytes(l);
+                    $('a-wan_rx').textContent = fmtBytes(a);
+                    $('s-wan_rx').innerHTML = l > 0 ? '<span style="color:#4CAF50">运行中</span>' : '<span style="color:#999">空闲</span>';
+                } else if (k === 'wan_tx') {
+                    $('v-wan_tx').textContent = fmtBytes(l);
+                    $('a-wan_tx').textContent = fmtBytes(a);
+                    $('s-wan_tx').innerHTML = l > 0 ? '<span style="color:#4CAF50">运行中</span>' : '<span style="color:#999">空闲</span>';
+                }
+            });
+    });
+}
+
+// Uptime: 直接读取 /proc/uptime 计算
+function loadUptime() {
+    fetch('<%=luci.dispatcher.build_url("admin/status/monitor/uptime")%>')
+        .then(function(r) { return r.text(); })
+        .then(function(text) {
+            var sec = parseFloat(text.split(' ')[0]);
+            var days = Math.floor(sec / 86400);
+            var h = Math.floor((sec % 86400) / 3600);
+            var m = Math.floor((sec % 3600) / 60);
+            var s = Math.floor(sec % 60);
+            var str = '';
+            if (days > 0) str += days + '天 ';
+            str += h + ':' + (m < 10 ? '0' : '') + m + ':' + (s < 10 ? '0' : '') + s;
+            $('card-uptime').textContent = str;
+        }).catch(function() {
+            $('card-uptime').textContent = '--';
+        });
+}
+
+var _timer = null;
+
+function setRefresh() {
+    if (_timer) { clearInterval(_timer); _timer = null; }
+    if ($('auto-refresh').checked) {
+        var sec = parseInt($('refresh-interval').value) || 30;
+        _timer = setInterval(function() { load(); loadUptime(); }, sec * 1000);
+    }
+}
+
+load();
+loadUptime();
+setRefresh();
+</script>
+
+<%+footer%>

@@ -1,0 +1,5 @@
+config monitor 'core'
+	option interval '60'
+	option db_dir '/tmp/monitor'
+	option wan_if 'eth0'
+	option lan_if 'br-lan'

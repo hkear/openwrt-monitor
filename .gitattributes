@@ -1,0 +1,8 @@
+# Ensure shell scripts and config files keep LF line endings for OpenWrt
+*.sh text eol=lf
+*.lua text eol=lf
+*.htm text eol=lf
+*.md text eol=lf
+Makefile text eol=lf
+*.c text eol=lf
+*.h text eol=lf

@@ -1,0 +1,95 @@
+#!/bin/sh
+
+# 从 UCI 读取配置，失败时使用默认值
+DB_DIR=$(uci -q get monitor-tool.core.db_dir || echo "/tmp/monitor")
+WAN_IF=$(uci -q get monitor-tool.core.wan_if || echo "eth0")
+LAN_IF=$(uci -q get monitor-tool.core.lan_if || echo "br-lan")
+INTERVAL=$(uci -q get monitor-tool.core.interval || echo "60")
+PIDFILE="/var/run/monitor-collect.pid"
+
+mkdir -p "$DB_DIR"
+
+create_rrd() {
+    local f="$1" nm="$2" tp="$3"
+    [ -f "$f" ] && return 0
+    rrdtool create "$f" --step 60 \
+        "DS:$nm:$tp:120:0:U" \
+        "RRA:AVERAGE:0.5:1:1440" \
+        "RRA:AVERAGE:0.5:5:2016" \
+        "RRA:AVERAGE:0.5:60:744" \
+        "RRA:AVERAGE:0.5:1440:365"
+}
+
+create_rrd "$DB_DIR/temp.rrd"   temp   GAUGE
+create_rrd "$DB_DIR/cpu.rrd"    cpu    GAUGE
+create_rrd "$DB_DIR/mem.rrd"    mem    GAUGE
+create_rrd "$DB_DIR/wan_rx.rrd" rx     COUNTER
+create_rrd "$DB_DIR/wan_tx.rrd" tx     COUNTER
+create_rrd "$DB_DIR/lan_rx.rrd" rx     COUNTER
+create_rrd "$DB_DIR/lan_tx.rrd" tx     COUNTER
+
+trap "rm -f $PIDFILE; exit 0" TERM INT
+echo $$ > "$PIDFILE"
+
+CPU_PREV_IDLE=0
+CPU_PREV_TOTAL=0
+
+while true; do
+    NOW=$(date +%s)
+    
+    # 温度
+    if [ -f /sys/class/thermal/thermal_zone0/temp ]; then
+        TEMP=$(cat /sys/class/thermal/thermal_zone0/temp)
+        TEMP=$((TEMP / 1000))
+        rrdtool update "$DB_DIR/temp.rrd" "$NOW:$TEMP" 2>/dev/null
+    fi
+    
+    # CPU 使用率
+    read -r _ CPU_USER CPU_NICE CPU_SYS CPU_IDLE _ < /proc/stat
+    CPU_TOTAL=$((CPU_USER + CPU_NICE + CPU_SYS + CPU_IDLE))
+    if [ "$CPU_PREV_TOTAL" -gt 0 ]; then
+        DIFF_IDLE=$((CPU_IDLE - CPU_PREV_IDLE))
+        DIFF_TOTAL=$((CPU_TOTAL - CPU_PREV_TOTAL))
+        if [ "$DIFF_TOTAL" -gt 0 ]; then
+            CPU_PCT=$(( (DIFF_TOTAL - DIFF_IDLE) * 100 / DIFF_TOTAL ))
+            [ "$CPU_PCT" -gt 100 ] && CPU_PCT=100
+            [ "$CPU_PCT" -lt 0 ] && CPU_PCT=0
+            rrdtool update "$DB_DIR/cpu.rrd" "$NOW:$CPU_PCT" 2>/dev/null
+        fi
+    fi
+    CPU_PREV_IDLE=$CPU_IDLE
+    CPU_PREV_TOTAL=$CPU_TOTAL
+    
+    # 内存
+    MEM_TOTAL=$(awk '/^MemTotal:/ {print $2}' /proc/meminfo)
+    MEM_AVAIL=$(awk '/^MemAvailable:/ {print $2}' /proc/meminfo)
+    if [ -n "$MEM_TOTAL" ] && [ "$MEM_TOTAL" -gt 0 ] 2>/dev/null; then
+        MEM_USE=$((MEM_TOTAL - MEM_AVAIL))
+        MEM_PCT=$((MEM_USE * 100 / MEM_TOTAL))
+        rrdtool update "$DB_DIR/mem.rrd" "$NOW:$MEM_PCT" 2>/dev/null
+    fi
+    
+    # 流量
+    while IFS=: read -r name vals; do
+        name_trim=$(echo "$name" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+        case "$name_trim" in
+            "$WAN_IF")
+                set -- $vals
+                WAN_RX=$1; WAN_TX=$9
+                rrdtool update "$DB_DIR/wan_rx.rrd" "$NOW:$WAN_RX" 2>/dev/null
+                rrdtool update "$DB_DIR/wan_tx.rrd" "$NOW:$WAN_TX" 2>/dev/null
+                ;;
+            "$LAN_IF")
+                set -- $vals
+                LAN_RX=$1; LAN_TX=$9
+                rrdtool update "$DB_DIR/lan_rx.rrd" "$NOW:$LAN_RX" 2>/dev/null
+                rrdtool update "$DB_DIR/lan_tx.rrd" "$NOW:$LAN_TX" 2>/dev/null
+                ;;
+        esac
+    done < /proc/net/dev
+    
+    # 生成静态图表 PNG
+    /usr/sbin/monitor-graphs.sh 2>/dev/null &
+    
+    sleep "$INTERVAL"
+done
