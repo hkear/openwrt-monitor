@@ -1,5 +1,8 @@
 # OpenWrt Monitor
 
+[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-blue.svg)](LICENSE)
+
+
 [English](README_en.md)
 
 轻量级 OpenWrt LuCI 系统监控插件，基于 RRD 数据库记录历史数据并生成图表。
@@ -120,3 +123,7 @@ package/monitor-tool/
 ## License
 
 MIT
+
+## License
+
+This project is licensed under the [MIT + NO CLAUDE License (MITNC-1.0)](LICENSE).
